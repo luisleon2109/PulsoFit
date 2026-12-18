@@ -185,6 +185,7 @@ class DownloadService : Service() {
                         add("android,ios,mweb" to true)
                         if (task.plataforma == Platform.YOUTUBE) add("tv_embedded,android" to true)
                         add("web,mweb,android" to false)
+                        add("" to false) // clientes por defecto de yt-dlp
                     }
                     var lastError: Throwable? = null
                     var ok = false
@@ -243,7 +244,7 @@ class DownloadService : Service() {
         req.addOption("--fragment-retries", "5")
         if (t.plataforma == Platform.YOUTUBE) {
             // Evita el 403 de YouTube: clientes alternativos, IPv4 y sin caché de firmas antigua
-            req.addOption("--extractor-args", "youtube:player_client=$client")
+            if (client.isNotEmpty()) req.addOption("--extractor-args", "youtube:player_client=$client")
             req.addOption("--force-ipv4")
             req.addOption("--rm-cache-dir")
             req.addOption("--no-check-certificates")
