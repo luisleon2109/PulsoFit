@@ -15,6 +15,7 @@ import com.clipdrop.app.MainActivity
 import com.clipdrop.app.R
 import com.clipdrop.app.data.AppDatabase
 import com.clipdrop.app.data.DescargaItem
+import com.clipdrop.app.data.Platform
 import com.clipdrop.app.data.Quality
 import com.clipdrop.app.data.SettingsStore
 import com.clipdrop.app.data.readable
@@ -179,17 +180,36 @@ class DownloadService : Service() {
                         task = DownloadCenter.get(id) ?: throw InterruptedException()
                         if (task.status == TaskStatus.CANCELED) throw InterruptedException()
                     }
-                    val req = buildRequest(task, dir)
-                    YoutubeDL.getInstance().execute(req, id) { progress, eta, line ->
-                        val speed = SPEED.find(line)?.groupValues?.get(1) ?: ""
-                        DownloadCenter.update(id) {
-                            if (it.status != TaskStatus.RUNNING) it
-                            else it.copy(
-                                progress = progress.coerceAtLeast(it.progress), eta = eta,
-                                speed = speed.ifBlank { it.speed },
-                            )
+                    val clients = listOf("android,ios,mweb", "tv_embedded,android")
+                    val attempts = if (task.plataforma == Platform.YOUTUBE) clients else clients.take(1)
+                    var lastError: Throwable? = null
+                    var ok = false
+                    for ((n, client) in attempts.withIndex()) {
+                        if (DownloadCenter.get(id)?.status == TaskStatus.CANCELED) throw InterruptedException()
+                        if (n > 0) DownloadCenter.update(id) { it.copy(progress = 0f, speed = "") }
+                        try {
+                            val req = buildRequest(task, dir, client)
+                            YoutubeDL.getInstance().execute(req, id) { progress, eta, line ->
+                                val speed = SPEED.find(line)?.groupValues?.get(1) ?: ""
+                                DownloadCenter.update(id) {
+                                    if (it.status != TaskStatus.RUNNING) it
+                                    else it.copy(
+                                        progress = progress.coerceAtLeast(it.progress), eta = eta,
+                                        speed = speed.ifBlank { it.speed },
+                                    )
+                                }
+                            }
+                            ok = true
+                            break
+                        } catch (e: Throwable) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            if (DownloadCenter.get(id)?.status == TaskStatus.CANCELED) throw e
+                            lastError = e
+                            // limpiar parciales antes del reintento con otro player_client
+                            dir.listFiles { f -> f.name.startsWith("cd_$id") }?.forEach { it.delete() }
                         }
                     }
+                    if (!ok) throw lastError ?: IllegalStateException("Falló la descarga")
                     if (DownloadCenter.get(id)?.status == TaskStatus.CANCELED) throw InterruptedException()
                     val item = finish(task, dir, settings.autoSaveGallery)
                     AppDatabase.get(this@DownloadService).dao().insertar(item)
@@ -208,14 +228,23 @@ class DownloadService : Service() {
         }
     }
 
-    private fun buildRequest(t: DownloadTask, dir: File): YoutubeDLRequest {
+    private fun buildRequest(t: DownloadTask, dir: File, client: String): YoutubeDLRequest {
         val req = YoutubeDLRequest(t.url)
         req.addOption("--no-playlist")
         req.addOption("--no-mtime")
+        req.addOption("--retries", "5")
+        req.addOption("--fragment-retries", "5")
+        if (t.plataforma == Platform.YOUTUBE) {
+            // Evita el 403 de YouTube: clientes alternativos, IPv4 y sin caché de firmas antigua
+            req.addOption("--extractor-args", "youtube:player_client=$client")
+            req.addOption("--force-ipv4")
+            req.addOption("--rm-cache-dir")
+            req.addOption("--no-check-certificates")
+        }
         req.addOption("-o", File(dir, "cd_${t.id}.%(ext)s").absolutePath)
         when (t.quality) {
             Quality.MP3 -> {
-                req.addOption("-f", "ba/b")
+                req.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
                 req.addOption("-x")
                 req.addOption("--audio-format", "mp3")
                 req.addOption("--audio-quality", "0")
