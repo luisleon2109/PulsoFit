@@ -180,15 +180,22 @@ class DownloadService : Service() {
                         task = DownloadCenter.get(id) ?: throw InterruptedException()
                         if (task.status == TaskStatus.CANCELED) throw InterruptedException()
                     }
-                    val clients = listOf("android,ios,mweb", "tv_embedded,android")
-                    val attempts = if (task.plataforma == Platform.YOUTUBE) clients else clients.take(1)
+                    // (player_client, usar -f). El último intento deja que yt-dlp elija solo el formato.
+                    val attempts = buildList {
+                        add("android,ios,mweb" to true)
+                        if (task.plataforma == Platform.YOUTUBE) add("tv_embedded,android" to true)
+                        add("web,mweb,android" to false)
+                    }
                     var lastError: Throwable? = null
                     var ok = false
-                    for ((n, client) in attempts.withIndex()) {
+                    for ((n, attempt) in attempts.withIndex()) {
+                        val (client, useFormat) = attempt
+                        // Sin -f solo si el fallo anterior fue por formato no disponible
+                        if (!useFormat && lastError?.message?.contains("format is not available", true) != true) continue
                         if (DownloadCenter.get(id)?.status == TaskStatus.CANCELED) throw InterruptedException()
                         if (n > 0) DownloadCenter.update(id) { it.copy(progress = 0f, speed = "") }
                         try {
-                            val req = buildRequest(task, dir, client)
+                            val req = buildRequest(task, dir, client, useFormat)
                             YoutubeDL.getInstance().execute(req, id) { progress, eta, line ->
                                 val speed = SPEED.find(line)?.groupValues?.get(1) ?: ""
                                 DownloadCenter.update(id) {
@@ -228,7 +235,7 @@ class DownloadService : Service() {
         }
     }
 
-    private fun buildRequest(t: DownloadTask, dir: File, client: String): YoutubeDLRequest {
+    private fun buildRequest(t: DownloadTask, dir: File, client: String, useFormat: Boolean): YoutubeDLRequest {
         val req = YoutubeDLRequest(t.url)
         req.addOption("--no-playlist")
         req.addOption("--no-mtime")
@@ -242,22 +249,24 @@ class DownloadService : Service() {
             req.addOption("--no-check-certificates")
         }
         req.addOption("-o", File(dir, "cd_${t.id}.%(ext)s").absolutePath)
-        when (t.quality) {
-            Quality.MP3 -> {
-                req.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-                req.addOption("-x")
-                req.addOption("--audio-format", "mp3")
-                req.addOption("--audio-quality", "0")
+        if (t.quality.audioOnly) {
+            // Formato flexible: FFmpeg extrae/convierte el audio
+            if (useFormat) req.addOption("-f", "ba/b")
+            req.addOption("-x")
+            req.addOption("--audio-format", "mp3")
+            req.addOption("--audio-quality", "0")
+        } else {
+            if (useFormat) {
+                val sel = when (t.quality) {
+                    Quality.BEST -> "best[ext=mp4]/best/bv*+ba/b"
+                    else -> {
+                        val h = t.quality.key
+                        "best[height<=$h][ext=mp4]/best[height<=$h]/best[ext=mp4]/best/bv*+ba/b"
+                    }
+                }
+                req.addOption("-f", sel)
             }
-            Quality.BEST -> {
-                req.addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
-                req.addOption("--merge-output-format", "mp4")
-            }
-            else -> {
-                val h = t.quality.key
-                req.addOption("-f", "bv*[height<=$h][ext=mp4]+ba[ext=m4a]/b[height<=$h][ext=mp4]/bv*[height<=$h]+ba/b[height<=$h]/b")
-                req.addOption("--merge-output-format", "mp4")
-            }
+            req.addOption("--merge-output-format", "mp4")
         }
         return req
     }
