@@ -64,7 +64,12 @@ class DownloadService : Service() {
     }
 
     private fun startFg(n: Notification) {
-        startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        try {
+            startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } catch (e: Throwable) {
+            // p. ej. ForegroundServiceStartNotAllowedException: no cerrar la app
+            stopSelf()
+        }
     }
 
     // ---------- Notificaciones ----------
@@ -150,8 +155,9 @@ class DownloadService : Service() {
     private fun run(id: String) {
         scope.launch {
             gate.withPermit {
-                val task = DownloadCenter.get(id)
-                if (task == null || task.status != TaskStatus.QUEUED) { started.remove(id); return@withPermit }
+                val first = DownloadCenter.get(id)
+                if (first == null || first.status != TaskStatus.QUEUED) { started.remove(id); return@withPermit }
+                var task = first
                 DownloadCenter.update(id) { it.copy(status = TaskStatus.RUNNING, progress = 0f) }
                 val dir = Files.downloadsDir(this@DownloadService)
                 try {
@@ -161,6 +167,18 @@ class DownloadService : Service() {
                         error("«Solo Wi-Fi» está activo y no hay conexión Wi-Fi")
 
                     Engine.ensure(this@DownloadService)
+                    if (task.resolve) {
+                        // Descarga directa desde "compartir": obtener título y miniatura aquí, fuera del hilo principal
+                        val info = YoutubeDL.getInstance().getInfo(task.url)
+                        DownloadCenter.update(id) {
+                            it.copy(
+                                titulo = info.title ?: it.titulo, miniatura = info.thumbnail ?: "",
+                                duracion = (info.duration ?: 0).toLong(), resolve = false,
+                            )
+                        }
+                        task = DownloadCenter.get(id) ?: throw InterruptedException()
+                        if (task.status == TaskStatus.CANCELED) throw InterruptedException()
+                    }
                     val req = buildRequest(task, dir)
                     YoutubeDL.getInstance().execute(req, id) { progress, eta, line ->
                         val speed = SPEED.find(line)?.groupValues?.get(1) ?: ""

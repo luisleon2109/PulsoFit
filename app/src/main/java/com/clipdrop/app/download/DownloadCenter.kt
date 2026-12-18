@@ -48,6 +48,8 @@ data class DownloadTask(
     val speed: String = "",
     val eta: Long = -1,
     val error: String? = null,
+    /** true = aún falta obtener título/miniatura (lo hace el servicio en segundo plano). */
+    val resolve: Boolean = false,
 ) {
     val active get() = status == TaskStatus.QUEUED || status == TaskStatus.RUNNING
 }
@@ -83,6 +85,10 @@ object DownloadCenter {
     fun clearFinished() = _tasks.update { l -> l.filter { it.active } }
 
     private fun kick(ctx: Context) {
-        ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java))
+        try {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java))
+        } catch (e: Throwable) {
+            _tasks.update { l -> l.map { if (it.active) it.copy(status = TaskStatus.FAILED, error = "No se pudo iniciar el servicio: ${e.javaClass.simpleName}") else it } }
+        }
     }
 }

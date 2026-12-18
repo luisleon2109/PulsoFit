@@ -21,7 +21,7 @@ enum class Quality(val key: String, val label: String, val audioOnly: Boolean = 
 
 /** Error real y legible: nunca "null". */
 fun Throwable.readable(): String {
-    val raw = message ?: cause?.message ?: stackTraceToString().take(180)
+    val raw = message ?: cause?.message ?: "error desconocido"
     val last = raw.lines().lastOrNull { it.isNotBlank() } ?: raw
     return javaClass.simpleName + ": " + last.take(240)
 }

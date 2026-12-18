@@ -93,14 +93,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val music = LinkUtils.isMusic(raw)
         updateUrl(link)
         viewModelScope.launch {
-            val st = store.current()
-            quality = if (music) Quality.MP3 else st.quality
-            analysis = Analysis.Loading
-            val result = doAnalyze(link)
-            analysis = result
-            if (result is Analysis.Ok && st.directShare && download()) {
-                messages.emit("Descarga añadida a la cola")
-                goQueue.emit(Unit)
+            try {
+                val st = store.current()
+                quality = if (music) Quality.MP3 else st.quality
+                analysis = Analysis.Loading
+                analysis = doAnalyze(link)
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                analysis = Analysis.Error(e.readable())
             }
         }
     }
@@ -146,7 +146,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 uploader = info.uploader ?: "",
             ), u
         )
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
         Analysis.Error(e.readable())
     }
 
@@ -202,11 +203,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val yt = YoutubeDL.getInstance()
                     try {
                         yt.updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
                         // Respaldo automático al canal nightly
                         try {
                             yt.updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.NIGHTLY)
-                        } catch (e2: Exception) {
+                        } catch (e2: Throwable) {
                             throw IllegalStateException("stable → ${e.readable()} | nightly → ${e2.readable()}")
                         }
                     }
@@ -214,7 +215,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 engineVersion = withContext(Dispatchers.IO) { YoutubeDL.getInstance().version(ctx) ?: "" }
                 if (st == YoutubeDL.UpdateStatus.DONE) "yt-dlp actualizado a $engineVersion"
                 else "yt-dlp ya está en la última versión ($engineVersion)"
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 "No se pudo actualizar: ${e.readable()}"
             }
             updating = false
